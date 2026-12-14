@@ -25,7 +25,7 @@ export function ChatList({ onNavigate }: { onNavigate?: () => void }) {
   const c = useColors();
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const { chats, currentChat, openChat, newChat, removeChat, modelById, streaming } = useApp();
+  const { chats, currentChat, openChat, newChat, removeChat, modelById, streaming, totalCost } = useApp();
   const [q, setQ] = useState('');
 
   const groups = useMemo(() => {
@@ -124,6 +124,9 @@ export function ChatList({ onNavigate }: { onNavigate?: () => void }) {
           <Icon name="lock" size={13} color={c.muted} strokeWidth={2} />
           <Text style={{ color: c.muted, fontSize: 12 }}>All chats stored on this device · long-press to delete</Text>
         </View>
+        <Text style={[styles.total, { color: c.muted }]}>
+          Total spent: <Text style={{ color: c.text, fontWeight: '600' }}>{formatCost(totalCost)}</Text>
+        </Text>
       </View>
     </View>
   );
@@ -144,5 +147,6 @@ const styles = StyleSheet.create({
   itemMeta: { fontSize: 12 },
   bottom: { borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 8, gap: 4 },
   settingsRow: { height: 44, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 10 },
+  total: { fontSize: 12, paddingHorizontal: 10, paddingTop: 4, fontVariant: ['tabular-nums'] },
   localNote: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 10 },
 });

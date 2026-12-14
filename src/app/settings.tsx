@@ -6,7 +6,7 @@ import { ActionSheetIOS, Alert, Platform, Pressable, ScrollView, StyleSheet, Tex
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { effortLabel } from '../components/Composer';
 import { Icon } from '../components/Icon';
-import type { Effort } from '../lib/api';
+import { Effort, formatCost } from '../lib/api';
 import { exportAll, storageStats } from '../lib/db';
 import { ThemePref, useApp } from '../lib/store';
 import { mono, useColors } from '../lib/theme';
@@ -31,7 +31,7 @@ export default function Settings() {
   const c = useColors();
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { settings, apiKey, updateSettings, refreshModels, models, modelsLoading, modelsError, modelById, wipeAll } = useApp();
+  const { settings, apiKey, updateSettings, refreshModels, models, modelsLoading, modelsError, modelById, wipeAll, totalCost } = useApp();
   const [stats, setStats] = useState({ n: 0, bytes: 0 });
   const [tested, setTested] = useState<string | null>(null);
 
@@ -123,6 +123,7 @@ export default function Settings() {
     {
       label: 'Data on this device',
       rows: [
+        { k: 'Total spent (all time)', v: formatCost(totalCost), chevron: false },
         { k: 'Storage used', v: `${(stats.bytes / 1024 / 1024).toFixed(1)} MB · ${stats.n} chats`, chevron: false },
         { k: 'Export chats (JSON)', onPress: doExport },
         { k: 'Delete all chats', color: c.danger, chevron: false, onPress: confirmWipe },

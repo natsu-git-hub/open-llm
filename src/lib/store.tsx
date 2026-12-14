@@ -69,6 +69,8 @@ type AppState = {
   removeChat: (id: string) => Promise<void>;
   wipeAll: () => Promise<void>;
   modelById: (id: string | null | undefined) => ModelInfo | undefined;
+  /** All-time spend across every chat, including deleted ones. */
+  totalCost: number;
 };
 
 const Ctx = createContext<AppState | null>(null);
@@ -130,6 +132,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [streaming, setStreaming] = useState<Streaming | null>(null);
   const [draftModel, setDraftModel] = useState<string | null>(null);
+  const [totalCost, setTotalCost] = useState(0);
 
   const devPrefill = useMemo(() => {
     const p = (Constants.expoConfig?.extra as any)?.devPrefill;
@@ -157,6 +160,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setFavorites(await kvGet<string[]>('favorites', []));
       setRecents(await kvGet<string[]>('recents', []));
       await reloadChats();
+      // All-time total: seeded once from existing chats, then only ever added to.
+      let total = await kvGet<number | null>('totalCost', null);
+      if (total == null) {
+        total = (await listChats()).reduce((sum, ch) => sum + (ch.cost || 0), 0);
+        await kvSet('totalCost', total);
+      }
+      setTotalCost(total);
       setReady(true);
       // Refresh the model list in the background so prices/context stay current.
       if (key) {
@@ -349,6 +359,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         error,
       };
       await finishAssistantMessage(finished);
+      if (finished.cost) {
+        const add = finished.cost;
+        setTotalCost((prev) => {
+          const next = prev + add;
+          kvSet('totalCost', next);
+          return next;
+        });
+      }
       setStreaming(null);
       if (currentChatIdRef.current === chatId) setMessages((prev) => [...prev, finished]);
       await reloadChats();
@@ -417,7 +435,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     ready, settings, hasKey: !!apiKey, apiKey, models, modelsLoading, modelsError, favorites, recents,
     chats, currentChat, messages, streaming, selectedModelId, selectedModel, devPrefill,
     saveProvider, refreshModels, updateSettings, selectModel, toggleFavorite, newChat, openChat,
-    send, stop, regenerate, removeChat, wipeAll, modelById,
+    send, stop, regenerate, removeChat, wipeAll, modelById, totalCost,
   };
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
