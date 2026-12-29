@@ -31,7 +31,7 @@ export default function Settings() {
   const c = useColors();
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { settings, apiKey, updateSettings, refreshModels, models, modelsLoading, modelsError, modelById, wipeAll, totalCost } = useApp();
+  const { settings, apiKey, updateSettings, refreshModels, models, modelsLoading, modelsError, modelById, wipeAll, totalCost, tavilyKey } = useApp();
   const [stats, setStats] = useState({ n: 0, bytes: 0 });
   const [tested, setTested] = useState<string | null>(null);
 
@@ -53,7 +53,7 @@ export default function Settings() {
       const file = new File(Paths.cache, `open-llm-chats-${new Date().toISOString().slice(0, 10)}.json`);
       if (file.exists) file.delete();
       file.create();
-      file.write(JSON.stringify(data, null, 2));
+      file.writeSync(JSON.stringify(data, null, 2));
       if (await Sharing.isAvailableAsync()) {
         await Sharing.shareAsync(file.uri, { mimeType: 'application/json', UTI: 'public.json', dialogTitle: 'Export chats' });
       }
@@ -105,6 +105,13 @@ export default function Settings() {
             ], (effort) => updateSettings({ effort })),
         },
         { k: 'Refresh model list', color: c.accent, chevron: false, onPress: test },
+      ],
+    },
+    {
+      label: 'Tools',
+      rows: [
+        { k: 'Tools', v: settings.tools ? 'On by default' : 'Off', onPress: () => router.push('/tools') },
+        { k: 'Web search (Tavily)', v: tavilyKey ? `•••• ${tavilyKey.slice(-4)}` : 'Add free key', mono: !!tavilyKey, onPress: () => router.push('/tools') },
       ],
     },
     {
@@ -169,7 +176,7 @@ export default function Settings() {
           </View>
         ))}
         <Text style={[styles.foot, { color: c.muted }]}>
-          Open LLM has no servers and no analytics. Only your prompts go to the provider above.
+          Open LLM has no servers and no analytics. Your prompts go to the provider above; web searches go to Tavily.
         </Text>
       </ScrollView>
     </View>

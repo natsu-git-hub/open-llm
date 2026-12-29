@@ -2,7 +2,8 @@ import Svg, { Circle, Path, Rect } from 'react-native-svg';
 
 export type IconName =
   | 'menu' | 'edit' | 'chevronDown' | 'chevronRight' | 'chevronLeft' | 'arrowUp' | 'search'
-  | 'star' | 'check' | 'gear' | 'lock' | 'copy' | 'refresh' | 'bars' | 'sun' | 'plus' | 'trash' | 'chat' | 'close' | 'sort';
+  | 'star' | 'check' | 'gear' | 'lock' | 'copy' | 'refresh' | 'bars' | 'sun' | 'plus' | 'trash' | 'chat' | 'close' | 'sort'
+  | 'file' | 'tool' | 'globe' | 'code' | 'spark' | 'share' | 'download' | 'image' | 'warn' | 'expand';
 
 type Props = { name: IconName; size?: number; color: string; fill?: string; strokeWidth?: number };
 
@@ -65,6 +66,34 @@ export function Icon({ name, size = 22, color, fill = 'none', strokeWidth = 1.9 
       {name === 'chat' && <Path {...p} d="M21 12a8 8 0 0 1-11.8 7L4 20l1-4.6A8 8 0 1 1 21 12Z" />}
       {name === 'sort' && <Path {...p} d="M7 4v16M3 16l4 4 4-4M17 20V4M13 8l4-4 4 4" />}
       {name === 'close' && <Path {...p} d="M6 6l12 12M18 6 6 18" />}
+      {name === 'file' && (
+        <>
+          <Path {...p} d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z" />
+          <Path {...p} d="M14 3v5h5M9 13h6M9 17h4" />
+        </>
+      )}
+      {name === 'tool' && (
+        <Path {...p} d="M14.7 6.3a4 4 0 0 0-5.4 5.2L4 16.8V20h3.2l5.3-5.3a4 4 0 0 0 5.2-5.4l-2.5 2.5-2.6-.6-.6-2.6Z" />
+      )}
+      {name === 'globe' && (
+        <>
+          <Circle {...p} cx="12" cy="12" r="9" />
+          <Path {...p} d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" />
+        </>
+      )}
+      {name === 'code' && <Path {...p} d="m8 8-4 4 4 4M16 8l4 4-4 4M13.5 5l-3 14" />}
+      {name === 'spark' && <Path {...p} d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M18 6l-2.5 2.5M8.5 15.5 6 18" />}
+      {name === 'share' && <Path {...p} d="M12 15V3M8 7l4-4 4 4M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7" />}
+      {name === 'download' && <Path {...p} d="M12 3v12M8 11l4 4 4-4M5 21h14" />}
+      {name === 'image' && (
+        <>
+          <Rect {...p} x="3" y="4" width="18" height="16" rx="2" />
+          <Circle {...p} cx="9" cy="10" r="1.6" />
+          <Path {...p} d="m21 16-5-5-9 9" />
+        </>
+      )}
+      {name === 'warn' && <Path {...p} d="M12 4 2.5 20h19ZM12 10v4M12 17.2v.1" />}
+      {name === 'expand' && <Path {...p} d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7" />}
     </Svg>
   );
 }

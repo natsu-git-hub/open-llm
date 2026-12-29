@@ -49,7 +49,7 @@ export default function ChatScreen() {
         ...messages,
         {
           id: liveHere.messageId, chat_id: liveHere.chatId, role: 'assistant', content: '', reasoning: null,
-          model: selectedModelId, created_at: 0, prompt_tokens: null, completion_tokens: null, cost: null, error: null, attachments: null,
+          model: selectedModelId, created_at: 0, prompt_tokens: null, completion_tokens: null, cost: null, error: null, attachments: null, tools: null,
         },
       ]
     : messages;

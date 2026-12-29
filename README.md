@@ -30,6 +30,7 @@ To be precise about it:
 - Your prompts and images **do** leave the device, because they have to reach the model. They go straight from your phone to the base URL you configure, and nowhere else.
 - DeepInfra's zero-retention commitment covers **models DeepInfra hosts itself**, which are the open-weight ones. DeepInfra also offers some third-party proprietary models, such as `anthropic/claude-*` and `google/gemini-*`. Requests to those are passed on to that company and fall under its own retention policy, not DeepInfra's ZDR. If privacy is the point, stick to open-weight models. Note that `google/gemma-*` and `openai/gpt-oss-*` are open-weight and hosted by DeepInfra.
 - ZDR has a few documented exceptions: abuse and fraud investigation, support cases you authorise, and opt-in features such as batch jobs. Read the [Terms](https://deepinfra.com/terms) (last modified 15 Oct 2026) and [Privacy Policy](https://deepinfra.com/privacy) for the exact wording.
+- **Tools add a few more destinations, each one opt-in and visible:** web search sends only your search query to Tavily, using your own key. Pages the model reads are fetched by your phone directly. Python, file reading and artifacts all run on the device. The Python runtime and the PDF and Excel libraries download once from public CDNs (jsDelivr, cdn.sheetjs.com) and are cached; your data is never sent there. Scanned PDF pages in very large files are transcribed once by a cheap open vision model on your provider so they can be searched.
 - The app works with **any** OpenAI-compatible endpoint, including your own vLLM, llama.cpp or Ollama server. Point it at a machine you control and nothing leaves your network at all.
 
 ## Features
@@ -39,12 +40,29 @@ To be precise about it:
 - **Reasoning effort** (Off / Low / Medium / High), shown only for models that support it
 - **Reasoning view**: a model's thinking appears in a collapsible block, whether the provider sends it as `reasoning_content` or inline as `<think>` tags
 - **Images**: attach up to 4 photos from the camera or library for vision models. They're resized on the device to at most 1568 px and sent inline.
+- **Files**: PDF, Excel (xlsx/xls/ods), Word (docx), CSV, Markdown, JSON, HTML, code and any other text file, up to 6 per message. Everything is parsed on the device. PDFs go as text, and scanned or picture-only pages go as page images on vision models. Tap a PDF's chip to choose **Auto**, **Text only** or **Page images** (best for slides, charts and forms).
+- **Large files use retrieval** (see [Files and retrieval](#files-and-retrieval))
+- **Tools** (toggle in the composer, on by default), for models that support function calling:
+  - **Web search** via Tavily (free key, 1,000 searches/month) and **web fetch**: readable text from any page or online PDF
+  - **Python** (Pyodide, on the device): numpy, pandas, matplotlib and more. It can read your attached files, charts appear in the chat, and files saved to `/output/` become downloads.
+  - **Artifacts**: HTML pages, SVG and Mermaid diagrams, rendered full screen in a sandbox with copy and share
+  - **Create files**: PDF, Excel, CSV, Markdown, JSON and HTML downloads
+  - Every tool call shows as a chip you can expand. Models that reject tools are detected and answered without them.
 - **Context and cost meter**: the header shows how much of the model's context window the chat uses and what the chat has cost so far, using the provider's own per-reply cost estimate. Tap it for a breakdown.
 - **Chat history** in a side drawer on phones and a sidebar on tablets and Macs, with search and long-press to delete
 - **Settings**: provider and key, default model and effort, light, dark or system theme, JSON export, and delete-all
 - Light and dark themes, plus layouts for iPhone SE up to iPad and Mac
 
-v1 sends the full conversation with every message. There's no trimming or summarising yet, so long chats cost more per reply, and the meter makes that visible.
+The app sends the full conversation with every message. There's no trimming or summarising yet, so long chats cost more per reply, and the meter makes that visible.
+
+### Files and retrieval
+
+Because every turn re-sends the whole chat, a file inside the chat is paid for on every message. So:
+
+- **Inline** while all of a chat's files together fit in **25% of the model's context, capped at 32K tokens**. That's 32K on a 128K model and 2K on an 8K model. The smallest files are placed first.
+- **Retrieval** for anything bigger. The file is split into ~800-token chunks, which are embedded once with `Qwen/Qwen3-Embedding-0.6B` (about $0.01 per million tokens) and stored in SQLite on the device. Each question then gets the best-matching chunks, up to 6K tokens (or 10% of context), using hybrid semantic + keyword scoring. On vision models, the top 3 matching PDF pages are also sent as page images, so charts and tables survive. Models with tools can call `search_documents` to look further.
+- **Text vs page images**: one dense page costs ~760 tokens as text and ~950–1,100 as an image on most vision models (Gemma 3 is ~270), so text is the default. Images are used where they're better: scans, slides, charts.
+- Scanned pages in a retrieval-size PDF are transcribed once (at most 60 pages) by the cheapest vision model, usually Gemma 3 12B, so they can be searched. The cost is added to the chat.
 
 ## Getting started
 
@@ -74,7 +92,24 @@ The first launch on an iPhone shows "Untrusted Developer". Fix it in *Settings �
 
 **Mac (Apple silicon):** the iPad version runs natively on M-series Macs as a "Designed for iPad" app. Build it in Xcode by choosing *My Mac (Designed for iPad)* as the run destination.
 
-**Optional dev convenience:** create a `.env` file containing `BASE_URL` and `DEEPINFRA_API_KEY`. `npm run ios:dev` then pre-fills the setup screen in debug builds. Release builds never include it, and `.env` is git-ignored.
+**Mac security prompt:** if macOS says *"Open LLM" is for personal testing purposes*, click OK, then open *System Settings → Privacy & Security*, scroll to *Security* and click **Allow** / **Open Anyway** next to Open LLM. macOS asks again whenever the app's signature changes (every rebuild with a free Apple ID).
+
+### 3. Turn on web search (optional)
+
+Everything except web search works without this. Web search uses [Tavily](https://tavily.com) with your own key; the free plan includes 1,000 searches a month.
+
+1. Sign up at [app.tavily.com](https://app.tavily.com) and copy your API key (it starts with `tvly-`).
+2. In the app, open **Settings → Tools → Web search key**. Settings is the gear icon at the bottom of the chat list: on iPhone and Android, open the list with the ☰ button at the top left; on iPad and Mac it's always in the sidebar.
+3. Paste the key: tap **Paste** to fill it from your clipboard (on a Mac, ⌘V also works), or type it in.
+4. Tap **Test & save**. The app runs one test search and saves the key only if it works.
+
+The key is stored on the device only: in the Keychain on iPhone and Mac, and in encrypted storage (Android Keystore) on Android. To copy it from your Mac to your iPhone, Universal Clipboard works: copy on the Mac, then tap **Paste** on the phone. Make sure the **Tools** pill in the message box is on (it is by default), then ask something that needs current information.
+
+Only Tavily is supported for now. Exa and other search providers aren't wired up yet.
+
+The steps are the same on every platform. Android builds from the same code, but it hasn't been tested on a real device yet.
+
+**Optional dev convenience:** create a `.env` file containing `BASE_URL`, `DEEPINFRA_API_KEY` and optionally `TAVILY_API_KEY`. `npm run ios:dev` then pre-fills the setup screen and the web search key in debug builds. Release builds never include it, and `.env` is git-ignored.
 
 ## How it works
 
@@ -85,18 +120,30 @@ src/app/           screens (expo-router)
   usage.tsx          context & cost breakdown sheet
   settings.tsx       settings
   setup.tsx          first-run provider setup
-src/components/    ChatList, Composer (attachments + effort), MessageView (markdown, reasoning, images), Icon
+  tools.tsx          tools settings: web search key, Jina fallback, what runs where
+  artifact.tsx       sandboxed full-screen viewer for HTML / SVG / Mermaid artifacts
+  selftest.tsx       dev-only end-to-end check of files, retrieval and tools (debug builds: openllm://selftest)
+src/components/    ChatList, Composer (attachments, file modes, tools, effort), MessageView (markdown, citation chips, collapsible activity line, sources, outputs), Icon
+src/engine/
+  engineHtml.ts      hidden WebView page: pdf.js, SheetJS, mammoth, HTML→text, Pyodide (lazy-loaded from jsDelivr)
+  Engine.tsx         WebView host + promise RPC client (chunked file transfer, timeouts, auto-restart)
+modules/enter-to-send/  local Expo module: hardware-keyboard Return sends, Shift+Return adds a newline (iOS / Mac)
 src/lib/
-  api.ts             /models parsing and SSE streaming for OpenAI-compatible /chat/completions
-  db.ts              SQLite schema and queries (chats, messages, key-value settings)
-  images.ts          camera/library picking, resizing, on-device storage, base64 encoding
-  store.tsx          app state, sending and streaming, cost and context accounting
+  api.ts             /models parsing, SSE streaming with tool calls, embeddings
+  context.ts         inline-vs-retrieval planning and building the messages sent to the model
+  retrieval.ts       chunking, embeddings, hybrid search, scanned-page transcription
+  tools.ts           tool definitions and implementations (search, fetch, Python, artifacts, files)
+  files.ts           document picking and on-device parsing, PDF page images
+  db.ts              SQLite schema and queries (chats, messages, docs, chunks, key-value settings)
+  images.ts          camera/library picking, resizing, on-device storage of attachments
+  store.tsx          app state, the reply/tool loop, cost and context accounting
   theme.ts           light and dark palettes
 ```
 
 - **Model capabilities** come from DeepInfra's `/models` metadata: `context_length`, `pricing`, and tags such as `chat`, `vision` and `reasoning_effort`. Other providers work too; you just get fewer badges.
 - **Cost** comes from the `usage.estimated_cost` field in the final stream chunk, which is enabled by `stream_options.include_usage`. When a provider doesn't report it, the app uses list prices × tokens.
-- **Context %** is the last reply's prompt + completion tokens divided by the model's context length.
+- **Context %** is the last request's prompt + completion tokens divided by the model's context length.
+- **Tool loop**: up to 8 rounds of model → tool calls → results per reply, streamed. Cost is summed across rounds. Earlier turns' tool use is flattened into text in the history, so it works with any model.
 
 Built with Expo SDK 58 / React Native 0.88 and TypeScript. Checks: `npm run typecheck`, `npm run lint`, `npx expo-doctor`.
 

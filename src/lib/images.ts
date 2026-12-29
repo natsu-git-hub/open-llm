@@ -3,11 +3,42 @@ import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import * as ImagePicker from 'expo-image-picker';
 
 /** An image stored on the device, referenced by file name from a message. */
-export type Attachment = { name: string; width: number; height: number };
+export type ImageAttachment = { kind?: 'image'; name: string; width: number; height: number };
+
+/** How a document is shown to the model. auto: text, with scanned PDF pages as images. */
+export type FileMode = 'auto' | 'text' | 'pages';
+
+/** A document (PDF, spreadsheet, text…) stored on the device; its parsed text lives in the `docs` table. */
+export type FileAttachment = {
+  kind: 'file';
+  name: string; // stored file name in the attachments folder
+  docId: string;
+  title: string; // original file name
+  ext: string;
+  size: number; // bytes
+  units: number; // pages, sheets or parts
+  unit: 'page' | 'sheet' | 'part';
+  chars: number; // extracted text length
+  imagePages: number; // PDF pages with (almost) no text: scans, photos, slides
+  mode: FileMode;
+};
+
+export type Attachment = ImageAttachment | FileAttachment;
+
+export function isFile(a: Attachment): a is FileAttachment {
+  return a.kind === 'file';
+}
+export function isImage(a: Attachment): a is ImageAttachment {
+  return a.kind !== 'file';
+}
 
 export const MAX_ATTACHMENTS = 4;
 const MAX_SIDE = 1568; // long edge sent to the model; keeps requests small
 const JPEG_QUALITY = 0.8;
+
+export function attachmentsDir() {
+  return dir();
+}
 
 function dir() {
   const d = new Directory(Paths.document, 'attachments');
@@ -24,7 +55,7 @@ export function attachmentUri(name: string) {
 }
 
 /** Resize + JPEG-encode an image and keep it in the app's documents folder. */
-async function store(uri: string, width: number, height: number): Promise<Attachment> {
+async function store(uri: string, width: number, height: number): Promise<ImageAttachment> {
   const scale = Math.min(1, MAX_SIDE / Math.max(width || MAX_SIDE, height || MAX_SIDE));
   const ctx = ImageManipulator.manipulate(uri);
   if (scale < 1) {
@@ -35,14 +66,14 @@ async function store(uri: string, width: number, height: number): Promise<Attach
   const saved = await image.saveAsync({ format: SaveFormat.JPEG, compress: JPEG_QUALITY });
   const name = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}.jpg`;
   const src = new File(saved.uri);
-  src.move(attachmentFile(name));
+  src.moveSync(attachmentFile(name));
   return { name, width: saved.width, height: saved.height };
 }
 
 export type PickSource = 'camera' | 'library';
 
 /** Returns stored attachments, or [] if the user cancelled. Throws with a readable message on permission denial. */
-export async function pickImages(source: PickSource, limit: number): Promise<Attachment[]> {
+export async function pickImages(source: PickSource, limit: number): Promise<ImageAttachment[]> {
   if (limit <= 0) return [];
   let result: ImagePicker.ImagePickerResult;
   if (source === 'camera') {
@@ -58,20 +89,48 @@ export async function pickImages(source: PickSource, limit: number): Promise<Att
     });
   }
   if (result.canceled) return [];
-  const out: Attachment[] = [];
+  const out: ImageAttachment[] = [];
   for (const a of result.assets.slice(0, limit)) out.push(await store(a.uri, a.width, a.height));
   return out;
 }
 
-export function deleteAttachments(list: Attachment[]) {
-  for (const a of list) {
+/** Folder holding rendered page images for a stored PDF. */
+export function pagesDir(name: string) {
+  return new Directory(dir(), `${name}.pages`);
+}
+
+export function deleteStoredFiles(names: string[]) {
+  for (const name of names) {
     try {
-      const f = attachmentFile(a.name);
+      const f = attachmentFile(name);
       if (f.exists) f.delete();
+      const d = pagesDir(name);
+      if (d.exists) d.delete();
     } catch {
       /* already gone */
     }
   }
+}
+
+export function deleteAttachments(list: Attachment[]) {
+  deleteStoredFiles(list.map((a) => a.name));
+}
+
+/** Save base64 data as a new file in the attachments folder; returns its stored name. */
+export function saveBase64(b64: string, ext: string) {
+  const name = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}.${ext}`;
+  const f = attachmentFile(name);
+  f.create();
+  f.writeSync(b64, { encoding: 'base64' });
+  return name;
+}
+
+export function saveText(text: string, ext: string) {
+  const name = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}.${ext}`;
+  const f = attachmentFile(name);
+  f.create();
+  f.writeSync(text);
+  return name;
 }
 
 export function deleteAllAttachments() {
@@ -79,7 +138,7 @@ export function deleteAllAttachments() {
   if (d.exists) d.delete();
 }
 
-export async function toDataUrl(a: Attachment) {
+export async function toDataUrl(a: ImageAttachment) {
   const b64 = await attachmentFile(a.name).base64();
   return `data:image/jpeg;base64,${b64}`;
 }

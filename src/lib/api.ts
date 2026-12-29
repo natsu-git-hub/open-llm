@@ -81,7 +81,17 @@ export type ContentPart =
   | { type: 'text'; text: string }
   | { type: 'image_url'; image_url: { url: string } };
 
-export type ApiMessage = { role: 'user' | 'assistant' | 'system'; content: string | ContentPart[] };
+export type ToolCall = { id: string; type: 'function'; function: { name: string; arguments: string } };
+
+export type ApiMessage =
+  | { role: 'user' | 'system'; content: string | ContentPart[] }
+  | { role: 'assistant'; content: string | null; tool_calls?: ToolCall[] }
+  | { role: 'tool'; tool_call_id: string; content: string };
+
+export type ToolDef = {
+  type: 'function';
+  function: { name: string; description: string; parameters: Record<string, unknown> };
+};
 
 export type ChatRequest = {
   baseUrl: string;
@@ -89,7 +99,16 @@ export type ChatRequest = {
   model: string;
   messages: ApiMessage[];
   effort?: Effort | null;
+  tools?: ToolDef[] | null;
+  toolChoice?: 'auto' | 'none';
 };
+
+export type StreamResult = { toolCalls: ToolCall[]; finishReason: string | null };
+
+/** True when a provider error means "this model can't take the tools parameter". */
+export function isToolsUnsupported(message: string) {
+  return /HTTP 4\d\d/.test(message) && /tool/i.test(message);
+}
 
 /**
  * Stream a chat completion (OpenAI SSE format). Resolves when the stream ends.
@@ -99,8 +118,10 @@ export function streamChat(req: ChatRequest, h: StreamHandlers) {
   const controller = new AbortController();
   let reader: { cancel: () => Promise<void> } | null = null;
   let cancelled = false;
+  const calls: { id: string; name: string; args: string }[] = [];
+  let finishReason: string | null = null;
 
-  const done = (async () => {
+  const done: Promise<StreamResult> = (async () => {
     const body: Record<string, unknown> = {
       model: req.model,
       messages: req.messages,
@@ -108,6 +129,10 @@ export function streamChat(req: ChatRequest, h: StreamHandlers) {
       stream_options: { include_usage: true },
     };
     if (req.effort) body.reasoning_effort = req.effort;
+    if (req.tools?.length) {
+      body.tools = req.tools;
+      body.tool_choice = req.toolChoice ?? 'auto';
+    }
 
     const res = await fetch(`${trimSlash(req.baseUrl)}/chat/completions`, {
       method: 'POST',
@@ -135,12 +160,23 @@ export function streamChat(req: ChatRequest, h: StreamHandlers) {
         return;
       }
       if (evt.error) throw new Error(evt.error.message ?? JSON.stringify(evt.error));
-      const delta = evt.choices?.[0]?.delta;
+      const choice = evt.choices?.[0];
+      const delta = choice?.delta;
       if (delta) {
         const reasoning = delta.reasoning_content ?? delta.reasoning;
         if (reasoning) h.onReasoning(reasoning);
         if (delta.content) h.onContent(delta.content);
+        if (Array.isArray(delta.tool_calls)) {
+          for (const tc of delta.tool_calls) {
+            const i = typeof tc.index === 'number' ? tc.index : calls.length;
+            const slot = (calls[i] ??= { id: '', name: '', args: '' });
+            if (tc.id) slot.id = tc.id;
+            if (tc.function?.name) slot.name += tc.function.name;
+            if (tc.function?.arguments) slot.args += tc.function.arguments;
+          }
+        }
       }
+      if (choice?.finish_reason) finishReason = choice.finish_reason;
       if (evt.usage) {
         h.onUsage({
           promptTokens: evt.usage.prompt_tokens ?? 0,
@@ -162,10 +198,24 @@ export function streamChat(req: ChatRequest, h: StreamHandlers) {
     }
     buffer += decoder.decode();
     if (buffer) handleLine(buffer);
+    return finish();
   })().catch((e) => {
-    if (cancelled) return; // user pressed stop
+    if (cancelled) return finish(); // user pressed stop
     throw e;
   });
+
+  function finish(): StreamResult {
+    const toolCalls: ToolCall[] = cancelled
+      ? []
+      : calls
+          .filter((c) => c && c.name)
+          .map((c, i) => ({
+            id: c.id || `call_${Date.now().toString(36)}_${i}`,
+            type: 'function' as const,
+            function: { name: c.name, arguments: c.args || '{}' },
+          }));
+    return { toolCalls, finishReason };
+  }
 
   return {
     done,
@@ -219,4 +269,42 @@ export function combinedPrice(m: ModelInfo) {
 export function formatPrice(p: number | null) {
   if (p == null) return '?';
   return `$${p < 0.1 ? p.toFixed(3) : p.toFixed(2)}`;
+}
+
+/** OpenAI-style embeddings. Returns one vector per input, in order. */
+export async function embed(baseUrl: string, apiKey: string, model: string, input: string[]) {
+  const res = await fetch(`${trimSlash(baseUrl)}/embeddings`, {
+    method: 'POST',
+    headers: headers(apiKey),
+    body: JSON.stringify({ model, input, encoding_format: 'float' }),
+  });
+  if (!res.ok) throw new Error(await errorText(res));
+  const json = await res.json();
+  const data: { index: number; embedding: number[] }[] = json.data ?? [];
+  data.sort((a, b) => a.index - b.index);
+  return { vectors: data.map((d) => Float32Array.from(d.embedding)), tokens: json.usage?.prompt_tokens ?? 0 };
+}
+
+/** One non-streaming completion (used for small background jobs like transcribing a scanned page). */
+export async function complete(
+  baseUrl: string, apiKey: string, model: string, messages: ApiMessage[], opts: { maxTokens?: number; effort?: Effort | null } = {},
+) {
+  const body: Record<string, unknown> = { model, messages, max_tokens: opts.maxTokens ?? 2000 };
+  if (opts.effort) body.reasoning_effort = opts.effort;
+  const res = await fetch(`${trimSlash(baseUrl)}/chat/completions`, {
+    method: 'POST',
+    headers: headers(apiKey),
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(await errorText(res));
+  const json = await res.json();
+  const u = json.usage ?? {};
+  return {
+    text: String(json.choices?.[0]?.message?.content ?? ''),
+    usage: {
+      promptTokens: u.prompt_tokens ?? 0,
+      completionTokens: u.completion_tokens ?? 0,
+      cost: typeof u.estimated_cost === 'number' ? u.estimated_cost : null,
+    } as Usage,
+  };
 }

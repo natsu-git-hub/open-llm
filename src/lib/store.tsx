@@ -2,13 +2,15 @@ import Constants from 'expo-constants';
 import * as SecureStore from 'expo-secure-store';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ApiMessage, ContentPart, Effort, ModelInfo, Usage, estimateCost, fetchModels, splitThink, streamChat,
+  ApiMessage, Effort, ModelInfo, ToolDef, Usage, estimateCost, fetchModels, isToolsUnsupported, streamChat,
 } from './api';
-import { Attachment, parseAttachments, toDataUrl } from './images';
+import { buildMessages, chatFiles } from './context';
+import { Attachment, isFile } from './images';
 import {
-  Chat, Message, createChat, deleteAllChats, deleteChat, deleteMessage, finishAssistantMessage,
+  Chat, Message, claimDocs, createChat, deleteAllChats, deleteChat, deleteMessage, finishAssistantMessage,
   getChat, insertMessage, kvGet, kvSet, listChats, listMessages, newId, setChatModel,
 } from './db';
+import { ToolStep, runTool, stepLabel, storedStep, systemPrompt, toolDefs } from './tools';
 
 export type ThemePref = 'system' | 'light' | 'dark';
 export type ModelSort = 'name' | 'cheapest';
@@ -19,6 +21,10 @@ export type Settings = {
   effort: Effort;
   theme: ThemePref;
   modelSort: ModelSort;
+  /** Let models call tools (web search, Python, artifacts…). */
+  tools: boolean;
+  /** Retry pages that need JavaScript through Jina Reader (sends the URL to jina.ai). */
+  jinaFallback: boolean;
 };
 
 const DEFAULT_SETTINGS: Settings = {
@@ -27,15 +33,21 @@ const DEFAULT_SETTINGS: Settings = {
   effort: 'medium',
   theme: 'system',
   modelSort: 'name',
+  tools: true,
+  jinaFallback: false,
 };
 
 const KEY_STORE = 'openllm.apiKey';
+const TAVILY_STORE = 'openllm.tavilyKey';
+const MAX_TOOL_ROUNDS = 8;
 
 export type Streaming = {
   chatId: string;
   messageId: string;
   content: string;
   reasoning: string;
+  steps: ToolStep[];
+  status: string | null;
 };
 
 type AppState = {
@@ -54,7 +66,11 @@ type AppState = {
   streaming: Streaming | null;
   selectedModelId: string | null;
   selectedModel: ModelInfo | undefined;
-  devPrefill: { baseUrl: string | null; apiKey: string | null } | null;
+  devPrefill: { baseUrl: string | null; apiKey: string | null; tavilyKey?: string | null } | null;
+  tavilyKey: string;
+  saveTavilyKey: (key: string) => Promise<void>;
+  /** Models that rejected the tools parameter; tools are skipped for them. */
+  noTools: string[];
 
   saveProvider: (baseUrl: string, apiKey: string) => Promise<number>;
   refreshModels: () => Promise<void>;
@@ -81,43 +97,6 @@ export function useApp() {
   return v;
 }
 
-/**
- * History sent to the model: every finished, non-errored message, reasoning stripped.
- * Images are sent as OpenAI `image_url` parts when the model can see; otherwise they're noted in text.
- */
-async function toApiMessages(msgs: Message[], vision: boolean): Promise<ApiMessage[]> {
-  const out: ApiMessage[] = [];
-  for (const m of msgs) {
-    if (m.role === 'assistant') {
-      if (m.error && !m.content) continue;
-      const answer = splitThink(m.content).answer;
-      if (answer.trim()) out.push({ role: 'assistant', content: answer });
-      continue;
-    }
-    const images = parseAttachments(m.attachments);
-    if (!images.length) {
-      if (m.content.trim()) out.push({ role: 'user', content: m.content });
-      continue;
-    }
-    if (!vision) {
-      const note = `[${images.length} image${images.length > 1 ? 's' : ''} attached, not shown: this model can't read images]`;
-      out.push({ role: 'user', content: m.content.trim() ? `${m.content}\n\n${note}` : note });
-      continue;
-    }
-    const parts: ContentPart[] = [];
-    if (m.content.trim()) parts.push({ type: 'text', text: m.content });
-    for (const a of images) {
-      try {
-        parts.push({ type: 'image_url', image_url: { url: await toDataUrl(a) } });
-      } catch {
-        parts.push({ type: 'text', text: '[image missing on device]' });
-      }
-    }
-    out.push({ role: 'user', content: parts });
-  }
-  return out;
-}
-
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [ready, setReady] = useState(false);
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
@@ -133,6 +112,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [streaming, setStreaming] = useState<Streaming | null>(null);
   const [draftModel, setDraftModel] = useState<string | null>(null);
   const [totalCost, setTotalCost] = useState(0);
+  const [tavilyKey, setTavilyKey] = useState('');
+  const [noTools, setNoTools] = useState<string[]>([]);
 
   const devPrefill = useMemo(() => {
     const p = (Constants.expoConfig?.extra as any)?.devPrefill;
@@ -154,6 +135,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     (async () => {
       const s = { ...DEFAULT_SETTINGS, ...(await kvGet<Partial<Settings>>('settings', {})) };
       let key = (await SecureStore.getItemAsync(KEY_STORE)) ?? '';
+      let tKey = (await SecureStore.getItemAsync(TAVILY_STORE)) ?? '';
+      const pre = (Constants.expoConfig?.extra as any)?.devPrefill;
+      if (!tKey && __DEV__ && pre?.tavilyKey) {
+        tKey = pre.tavilyKey;
+        await SecureStore.setItemAsync(TAVILY_STORE, tKey);
+      }
+      setTavilyKey(tKey);
+      setNoTools(await kvGet<string[]>('noTools', []));
       setSettings(s);
       setApiKey(key);
       setModels(await kvGet<ModelInfo[]>('models', []));
@@ -206,6 +195,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       return next;
     });
     return m.length;
+  }, []);
+
+  const saveTavilyKey = useCallback(async (k: string) => {
+    const v = k.trim();
+    if (v) await SecureStore.setItemAsync(TAVILY_STORE, v);
+    else await SecureStore.deleteItemAsync(TAVILY_STORE);
+    setTavilyKey(v);
   }, []);
 
   const refreshModels = useCallback(async () => {
@@ -292,73 +288,172 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [reloadChats]);
 
   // ---------- streaming ----------
+  const noToolsRef = useRef<string[]>([]);
+  useEffect(() => {
+    noToolsRef.current = noTools;
+  }, [noTools]);
+
   const runAssistant = useCallback(
     async (chatId: string, history: Message[], modelId: string) => {
       const model = modelById(modelId);
-      const apiMessages = await toApiMessages(history, model?.vision ?? false);
       const assistant: Message = {
         id: newId(), chat_id: chatId, role: 'assistant', content: '', reasoning: null, model: modelId,
-        created_at: Date.now(), prompt_tokens: null, completion_tokens: null, cost: null, error: null, attachments: null,
+        created_at: Date.now(), prompt_tokens: null, completion_tokens: null, cost: null, error: null, attachments: null, tools: null,
       };
       await insertMessage(assistant);
 
       let content = '';
       let reasoning = '';
-      let usage: Usage | null = null;
+      let steps: ToolStep[] = [];
+      let status: string | null = null;
+      let stopped = false;
+      let cancelStream: (() => void) | null = null;
       let flushTimer: ReturnType<typeof setTimeout> | null = null;
       const flush = () => {
         flushTimer = null;
-        setStreaming({ chatId, messageId: assistant.id, content, reasoning });
+        setStreaming({ chatId, messageId: assistant.id, content, reasoning, steps, status });
       };
       const schedule = () => {
         if (!flushTimer) flushTimer = setTimeout(flush, 40);
       };
-      setStreaming({ chatId, messageId: assistant.id, content: '', reasoning: '' });
+      const setStatus = (s: string | null) => {
+        status = s;
+        schedule();
+      };
+      cancelRef.current = () => {
+        stopped = true;
+        cancelStream?.();
+      };
+      setStreaming({ chatId, messageId: assistant.id, content: '', reasoning: '', steps: [], status: null });
 
-      const { done, cancel } = streamChat(
-        {
-          baseUrl: settings.baseUrl,
-          apiKey,
-          model: modelId,
-          messages: apiMessages,
-          effort: model?.supportsEffort ? settings.effort : null,
-        },
-        {
-          onContent: (d) => {
-            content += d;
-            schedule();
-          },
-          onReasoning: (d) => {
-            reasoning += d;
-            schedule();
-          },
-          onUsage: (u) => {
-            usage = u;
-          },
-        },
-      );
-      cancelRef.current = cancel;
-
+      const conn = { baseUrl: settings.baseUrl, apiKey };
+      let promptTokens = 0;
+      let completionTokens = 0;
+      let contextTokens = 0;
+      let cost = 0;
+      let haveUsage = false;
       let error: string | null = null;
+
       try {
-        await done;
+        const hasFiles = chatFiles(history).length > 0;
+        if (hasFiles) setStatus('Reading files…');
+        let defs: ToolDef[] | null =
+          settings.tools && !noToolsRef.current.includes(modelId)
+            ? toolDefs({ search: true, documents: false })
+            : null;
+        const built = await buildMessages({
+          history, model, conn, models, system: systemPrompt(defs ?? []), onStatus: setStatus,
+        });
+        if (built.extraCost) cost += built.extraCost;
+        if (built.retrieval) steps = [built.retrieval];
+        if (defs && built.retrievalDocs.length) defs = toolDefs({ search: true, documents: true });
+        const messages: ApiMessage[] = built.messages;
+        const ctx = {
+          chatId, conn, tavilyKey, jinaFallback: settings.jinaFallback,
+          files: chatFiles(history), retrievalDocs: built.retrievalDocs, onProgress: (t: string) => setStatus(t),
+        };
+        setStatus(null);
+
+        for (let round = 0; round < MAX_TOOL_ROUNDS && !stopped; round++) {
+          const last = round === MAX_TOOL_ROUNDS - 1;
+          let roundText = '';
+          let roundUsage: Usage | null = null;
+          const sep = content && !content.endsWith('\n\n') ? '\n\n' : '';
+          let sepDone = false;
+          const stream = streamChat(
+            {
+              baseUrl: conn.baseUrl, apiKey, model: modelId, messages,
+              effort: model?.supportsEffort ? settings.effort : null,
+              tools: defs, toolChoice: last ? 'none' : 'auto',
+            },
+            {
+              onContent: (d) => {
+                if (!sepDone) {
+                  content += sep;
+                  sepDone = true;
+                }
+                content += d;
+                roundText += d;
+                schedule();
+              },
+              onReasoning: (d) => {
+                reasoning += d;
+                schedule();
+              },
+              onUsage: (u) => {
+                roundUsage = u;
+              },
+            },
+          );
+          cancelStream = stream.cancel;
+          let result;
+          try {
+            result = await stream.done;
+          } catch (e: any) {
+            const msg = String(e?.message ?? e);
+            if (defs && !roundText && isToolsUnsupported(msg)) {
+              // This model can't take tools: remember, and answer without them.
+              const next = [...new Set([...noToolsRef.current, modelId])];
+              noToolsRef.current = next;
+              setNoTools(next);
+              kvSet('noTools', next);
+              defs = null;
+              round--;
+              continue;
+            }
+            throw e;
+          } finally {
+            cancelStream = null;
+          }
+          const u = roundUsage as Usage | null;
+          if (u) {
+            haveUsage = true;
+            promptTokens += u.promptTokens;
+            completionTokens += u.completionTokens;
+            contextTokens = u.promptTokens + u.completionTokens;
+            cost += estimateCost(model, u);
+          }
+          if (stopped || !result.toolCalls.length) break;
+
+          messages.push({ role: 'assistant', content: roundText || null, tool_calls: result.toolCalls });
+          for (const call of result.toolCalls) {
+            if (stopped) {
+              messages.push({ role: 'tool', tool_call_id: call.id, content: 'Stopped by the user.' });
+              continue;
+            }
+            const step: ToolStep = {
+              id: call.id, name: call.function.name, args: call.function.arguments,
+              status: 'running', summary: stepLabel(call.function.name, call.function.arguments), result: '',
+            };
+            steps = [...steps, step];
+            schedule();
+            const r = await runTool(call.function.name, call.function.arguments, ctx);
+            const doneStep: ToolStep = {
+              ...step, status: r.error ? 'error' : 'done', summary: r.summary, detail: r.detail, result: r.result, outputs: r.outputs,
+            };
+            steps = steps.map((x) => (x.id === step.id ? doneStep : x));
+            status = null;
+            schedule();
+            messages.push({ role: 'tool', tool_call_id: call.id, content: r.result });
+          }
+        }
       } catch (e: any) {
         error = e?.message ?? String(e);
       }
       if (flushTimer) clearTimeout(flushTimer);
       cancelRef.current = null;
 
-      const u = usage as Usage | null;
       const finished: Message = {
         ...assistant,
         content,
         reasoning: reasoning || null,
-        prompt_tokens: u?.promptTokens ?? null,
-        completion_tokens: u?.completionTokens ?? null,
-        cost: u ? estimateCost(model, u) : null,
+        prompt_tokens: haveUsage ? promptTokens : null,
+        completion_tokens: haveUsage ? completionTokens : null,
+        cost: haveUsage || cost ? cost : null,
         error,
+        tools: steps.length ? JSON.stringify(steps.map(storedStep)) : null,
       };
-      await finishAssistantMessage(finished);
+      await finishAssistantMessage(finished, contextTokens);
       if (finished.cost) {
         const add = finished.cost;
         setTotalCost((prev) => {
@@ -371,7 +466,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (currentChatIdRef.current === chatId) setMessages((prev) => [...prev, finished]);
       await reloadChats();
     },
-    [apiKey, modelById, reloadChats, settings.baseUrl, settings.effort],
+    [apiKey, modelById, models, reloadChats, settings.baseUrl, settings.effort, settings.jinaFallback, settings.tools, tavilyKey],
   );
 
   const send = useCallback(
@@ -383,7 +478,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
       let chatId = currentChatIdRef.current;
       if (!chatId) {
-        const title = body ? body.replace(/\s+/g, ' ').slice(0, 60) : attachments.length > 1 ? 'Images' : 'Image';
+        const firstFile = attachments.find(isFile);
+        const title = body
+          ? body.replace(/\s+/g, ' ').slice(0, 60)
+          : firstFile ? firstFile.title : attachments.length > 1 ? 'Images' : 'Image';
         const chat = await createChat(title, modelId);
         chatId = chat.id;
         setCurrentChatId(chatId);
@@ -394,8 +492,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const userMsg: Message = {
         id: newId(), chat_id: chatId, role: 'user', content: body, reasoning: null, model: null,
         created_at: Date.now(), prompt_tokens: null, completion_tokens: null, cost: null, error: null,
-        attachments: attachments.length ? JSON.stringify(attachments) : null,
+        attachments: attachments.length ? JSON.stringify(attachments) : null, tools: null,
       };
+      await claimDocs(attachments.filter(isFile).map((a) => a.docId), chatId);
       await insertMessage(userMsg);
       const history = [...(currentChatIdRef.current === chatId ? messages : []), userMsg];
       setMessages(history);
@@ -433,7 +532,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const value: AppState = {
     ready, settings, hasKey: !!apiKey, apiKey, models, modelsLoading, modelsError, favorites, recents,
-    chats, currentChat, messages, streaming, selectedModelId, selectedModel, devPrefill,
+    chats, currentChat, messages, streaming, selectedModelId, selectedModel, devPrefill, tavilyKey, saveTavilyKey, noTools,
     saveProvider, refreshModels, updateSettings, selectModel, toggleFavorite, newChat, openChat,
     send, stop, regenerate, removeChat, wipeAll, modelById, totalCost,
   };
